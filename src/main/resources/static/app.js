@@ -460,6 +460,13 @@
       update();
     }
 
+    function showLoadError(e) {
+      if (!alive) return;
+      list.replaceChildren(h("li", { className: "ix-empty", textContent: "Projects couldn't be loaded" }));
+      notice.textContent = `${e.message}. If this keeps happening, reload this page.`;
+      notice.hidden = false;
+    }
+
     async function load() {
       try {
         if (single) {
@@ -469,14 +476,11 @@
           projects = await api.projects();
         }
       } catch (e) {
-        if (!alive) return;
-        list.replaceChildren(h("li", { className: "ix-empty", textContent: "Projects couldn't be loaded" }));
-        notice.textContent = `${e.message}. If this keeps happening, reload this page.`;
-        notice.hidden = false;
+        showLoadError(e);
         return;
       }
       if (!alive) return;
-      const groups = [...new Set(projects.map(groupOf).filter(Boolean))].sort();
+      const groups = [...new Set(projects.map(groupOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
       groups.forEach((e) => group.add(new Option(e, e)));
       group.hidden = groups.length < 2;
       renderProjects();
@@ -495,7 +499,7 @@
       root.issueExportStop = undefined;
     }
     root.issueExportStop = stop;
-    load();
+    load().catch(showLoadError);
     return stop;
   }
 
