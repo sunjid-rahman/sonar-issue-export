@@ -1,5 +1,5 @@
-/* The Export issues page, shared by global.js and project.js.
-   Read-only: it only sends GET requests, and only to the SonarQube server it runs on. */
+// The Export issues page, shared by global.js and project.js.
+// Read-only: it only sends GET requests, and only to the SonarQube server it runs on.
 (function () {
   "use strict";
 
@@ -143,6 +143,15 @@
   function severityRank(issue) {
     const ranks = (issue.impacts || []).map((x) => SEVERITIES.indexOf(x.severity)).filter((r) => r >= 0);
     return ranks.length ? Math.min(...ranks) : SEVERITIES.length;
+  }
+
+  function countBySeverity(issues) {
+    const counts = SEVERITIES.map(() => 0);
+    for (const issue of issues) {
+      const rank = severityRank(issue);
+      if (rank < counts.length) counts[rank]++;
+    }
+    return counts;
   }
 
   const byFileAndLine = (a, b) => a.component.localeCompare(b.component) || (a.line || 0) - (b.line || 0);
@@ -316,11 +325,16 @@
 
     const chosenSeverities = () => severityBoxes.filter((b) => b.input.checked).map((b) => b.input.value);
 
+    function exportLabel(n) {
+      if (busy) return "Exporting…";
+      return single || !n ? "Export" : `Export ${count(n, "project")}`;
+    }
+
     function update() {
       const n = selected.size;
       selectedCount.textContent = `${n} selected`;
       exportButton.disabled = busy || !n || !(chosenSeverities().length || hotspotBox.input.checked);
-      exportButton.textContent = busy ? "Exporting…" : single || !n ? "Export" : `Export ${count(n, "project")}`;
+      exportButton.textContent = exportLabel(n);
     }
 
     function resultRow(project) {
@@ -329,8 +343,8 @@
       resultBody.append(h("tr", {}, ...cells));
       return {
         counts(issues, hotspots) {
-          SEVERITIES.forEach((s, n) => {
-            cells[n + 1].textContent = issues.filter((i) => severityRank(i) === n).length.toLocaleString();
+          countBySeverity(issues).forEach((n, rank) => {
+            cells[rank + 1].textContent = n.toLocaleString();
           });
           cells[6].textContent = issues.length.toLocaleString();
           cells[7].textContent = hotspots ? hotspots.length.toLocaleString() : "–";
@@ -357,12 +371,69 @@
       download.click();
     }
 
+    // Reads one project, sorted with the most severe issues first.
+    async function readProject(project, severities, withHotspots, row) {
+      row.status("Reading…");
+      const issues = severities.length
+        ? await api.issues(project.key, severities, (n, of) => row.status(`Reading ${n.toLocaleString()} of ${of.toLocaleString()}`))
+        : [];
+      const hotspots = withHotspots ? await api.hotspots(project.key) : null;
+      issues.sort((a, b) => severityRank(a) - severityRank(b) || byFileAndLine(a, b));
+      if (hotspots) hotspots.sort(byFileAndLine);
+      row.counts(issues, hotspots);
+      const rows = [...issues.map((i) => issueRow(site, project, i)),
+        ...(hotspots || []).map((x) => hotspotRow(site, project, x))];
+      row.status(rows.length ? "Exported" : "Nothing to export");
+      return { project, rows, issueCount: issues.length };
+    }
+
+    // Returns what was read, or null if the project couldn't be exported.
+    async function tryProject(project, severities, withHotspots) {
+      const row = resultRow(project);
+      if (!project.analysisDate) {
+        row.status("Never scanned, no report", true);
+        return null;
+      }
+      try {
+        return await readProject(project, severities, withHotspots, row);
+      } catch (e) {
+        row.status(e.message, true);
+        return null;
+      }
+    }
+
+    function toFiles(exported, date) {
+      const filled = exported.filter((x) => x.rows.length);
+      if (!filled.length) return [];
+      if (combinedBox.input.checked && !single) {
+        return [{ name: `sonar-issues-combined-${date}.csv`, data: toCsv(filled.flatMap((x) => x.rows)) }];
+      }
+      return filled.map((x) => ({
+        name: `${x.project.key.replace(/[^\w.-]+/g, "-")}-issues-${date}.csv`, data: toCsv(x.rows),
+      }));
+    }
+
+    // Downloads the files, as one ZIP if there are several, and returns a message about it.
+    function deliver(files, date) {
+      if (!files.length) return "Nothing to download.";
+      if (files.length === 1) {
+        offer(new Blob([files[0].data], { type: "text/csv" }), files[0].name);
+        return `Downloading ${files[0].name}.`;
+      }
+      const name = `sonar-issues-${date}.zip`;
+      offer(zip(files), name);
+      return `Downloading ${name} with ${files.length} CSV files.`;
+    }
+
+    function today() {
+      const now = new Date();
+      return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+    }
+
     async function runExport() {
       const severities = chosenSeverities();
       const withHotspots = hotspotBox.input.checked;
-      const combined = combinedBox.input.checked && !single;
-      const now = new Date();
-      const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+      const date = today();
 
       busy = true;
       update();
@@ -372,55 +443,17 @@
       resultBody.replaceChildren();
       summary.textContent = "";
 
-      const files = [], combinedRows = [];
-      let problems = 0, total = 0;
-
+      const exported = [];
+      let problems = 0;
       for (const project of projects.filter((p) => selected.has(p.key))) {
-        const row = resultRow(project);
-        if (!project.analysisDate) {
-          row.status("Never scanned, no report", true);
-          problems++;
-          continue;
-        }
-        try {
-          row.status("Reading…");
-          const issues = severities.length
-            ? await api.issues(project.key, severities, (n, of) => row.status(`Reading ${n.toLocaleString()} of ${of.toLocaleString()}`))
-            : [];
-          const hotspots = withHotspots ? await api.hotspots(project.key) : null;
-          if (!alive) return; // The user left the page.
-
-          issues.sort((a, b) => severityRank(a) - severityRank(b) || byFileAndLine(a, b));
-          if (hotspots) hotspots.sort(byFileAndLine);
-          row.counts(issues, hotspots);
-          const rows = [...issues.map((i) => issueRow(site, project, i)),
-            ...(hotspots || []).map((x) => hotspotRow(site, project, x))];
-          if (!rows.length) {
-            row.status("Nothing to export");
-          } else {
-            const name = `${project.key.replace(/[^\w.-]+/g, "-")}-issues-${date}`;
-            if (combined) for (const r of rows) combinedRows.push(r);
-            else files.push({ name: `${name}.csv`, data: toCsv(rows) });
-            row.status("Exported");
-            total += issues.length;
-          }
-        } catch (e) {
-          if (!alive) return;
-          problems++;
-          row.status(e.message, true);
-        }
+        const result = await tryProject(project, severities, withHotspots);
+        if (!alive) return; // The user left the page.
+        if (result) exported.push(result);
+        else problems++;
       }
 
-      if (combinedRows.length) files.push({ name: `sonar-issues-combined-${date}.csv`, data: toCsv(combinedRows) });
-      let saved = "Nothing to download.";
-      if (files.length === 1) {
-        offer(new Blob([files[0].data], { type: "text/csv" }), files[0].name);
-        saved = `Downloading ${files[0].name}.`;
-      } else if (files.length) {
-        const name = `sonar-issues-${date}.zip`;
-        offer(zip(files), name);
-        saved = `Downloading ${name} with ${files.length} CSV files.`;
-      }
+      const total = exported.reduce((sum, x) => sum + x.issueCount, 0);
+      const saved = deliver(toFiles(exported, date), date);
       summary.textContent = `${count(total, "issue")} exported. ${saved}` +
         (problems ? ` ${count(problems, "project")} not exported: see Status.` : "");
       busy = false;
