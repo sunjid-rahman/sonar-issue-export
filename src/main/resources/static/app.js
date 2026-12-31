@@ -43,7 +43,15 @@
 .ix th { font-size: 13px; font-weight: 600; }
 .ix th:first-child, .ix td:first-child, .ix th:last-child, .ix td:last-child { text-align: left; }
 .ix td:first-child { overflow-wrap: anywhere; min-width: 200px; }
+.ix td:last-child { min-width: 180px; }
 .ix td.ix-bad { font-weight: 600; }
+@media (max-width: 640px) {
+  .ix { padding: 20px 12px 64px; }
+  .ix input[type=search], .ix select { flex: 1 1 100%; }
+  .ix li label { flex-wrap: wrap; gap: 2px 10px; }
+  .ix li .ix-name { flex: 1 1 calc(100% - 30px); }
+  .ix li .ix-name + .ix-muted { margin-left: 25px; }
+}
 `;
 
   // ---------- Small helpers ----------
@@ -293,6 +301,9 @@
         h("thead", {}, h("tr", {}, ...headings.map((t) => h("th", { scope: "col", textContent: t })))), resultBody)),
       summary, download);
 
+    // Newer SonarQube versions (seen in 26.8) put plugin pages in a two-column grid: span the full width.
+    root.style.gridColumn = "1 / -1";
+    root.style.minWidth = "0";
     root.replaceChildren(h("div", { className: "ix" }, h("style", { textContent: CSS }),
       h("h1", { textContent: "Export issues" }), notice, picker, choices, exportButton, results));
 
